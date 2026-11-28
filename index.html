@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#102236"><title>NaviPetrus 0.84</title>
+<meta name="theme-color" content="#102236"><title>NaviPetrus 0.85</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#102236;color:#fff}
@@ -364,7 +364,7 @@ body.driving.bearing-mode #map{transform:none!important;inset:0!important;width:
 <div id="cameraFeedback" aria-live="polite"><div class="question" id="cameraFeedbackQuestion">📷 Czy fotoradar jest?</div><div class="actions"><button type="button" id="cameraYes">✓ TAK</button><button type="button" id="cameraNo">✕ NIE</button></div></div>
 <button id="camerabtn" type="button" title="Pokaż fotoradary w okolicy GPS">📷 Radary</button>
 <div class="panel">
-<h1>🚗 NaviPetrus <small>PROTOTYP 0.84 • TEST</small></h1>
+<h1>🚗 NaviPetrus <small>PROTOTYP 0.85 • TEST</small></h1>
 <div class="fields">
 <input id="start" placeholder="Start: adres lub współrzędne" value="Moja pozycja GPS">
 <button class="secondary" id="gps" title="Ustaw start z GPS">📍 GPS</button>
@@ -796,7 +796,7 @@ function updateBearing(coords){
  // 0.62: bez obracania mapy do czasu wdrożenia obrotu warstwowego.
 }
 function setDriving(on){
- if(!on)resetTurnZoom();
+ if(!on){resetTurnZoom();if(driving&&canSpeak)speechSynthesis.cancel();resetVoiceTurns();}
  if(on&&!driving){driveBaseZoom=DRIVING_ZOOM;autoTurnZoom=false;autoTurnKey=null;}
  driving=on;
  routeOverview=false;
@@ -1397,7 +1397,7 @@ async function loadTrafficLights(trip,start=0){
  finally{clearTimeout(timer);if(request===trafficLightsRequest)trafficLightsLoading=false;}
 }
 function installRoute(t,a,b,mode,stop=null,options={}){
-lastSpokenTurn='';lastSpokenAt=0;
+resetVoiceTurns();
 clearTrafficLights();clean();clearTrip();line=L.geoJSON(t.geometry,{style:{color:'#176bf1',weight:6,opacity:.9}}).addTo(map);
 markers=[L.marker(a).addTo(map).bindPopup('Start'),L.marker(b).addTo(map).bindPopup('Cel')];
 if(stop)markers.push(L.marker([stop.lat,stop.lon]).addTo(map).bindPopup('⛽ Przystanek: '+stop.name));
@@ -1466,30 +1466,36 @@ async function calculateRoute(mode){void activateCamerasAutomatically();const re
 }catch(e){if(request===routeRequest)status('Błąd: '+e.message)}finally{if(request===routeRequest)$('route').disabled=false}}
 // 0.43: wyraźniejsze polskie zapowiedzi manewrów z nazwami ulic,
 // ograniczenie powtórek i ostrzeżeń przy niepewnym GPS.
-let voiceEnabled=false,lastSpokenTurn='',lastSpokenAt=0;
+let voiceEnabled=false, voiceStages=new WeakMap();
+function resetVoiceTurns(){voiceStages=new WeakMap();}
 const canSpeak=('speechSynthesis' in window)&&('SpeechSynthesisUtterance' in window);
-function sayNav(message){
- if(!voiceEnabled||!canSpeak)return;
+function sayNav(message,details={}){
+ if(!voiceEnabled||!canSpeak){labRecord('voice_skip',{...details,message,reason:!voiceEnabled?'disabled':'unsupported'});return false;}
  try{
   speechSynthesis.cancel();
   const u=new SpeechSynthesisUtterance(message);u.lang='pl-PL';u.rate=0.92;u.pitch=1;
   const pl=speechSynthesis.getVoices().find(v=>v.lang.toLowerCase().startsWith('pl'));
   if(pl)u.voice=pl;
+  const info={...details,message};
+  u.onstart=()=>labRecord('voice_start',info);
+  u.onend=()=>labRecord('voice_end',info);
+  u.onerror=e=>labRecord('voice_error',{...info,error:e.error||'unknown'});
+  labRecord('voice_request',info);
   speechSynthesis.speak(u);
- }catch(e){}
+  return true;
+ }catch(e){labRecord('voice_error',{...details,message,error:String(e)});return false;}
 }
-function voiceTurn(arrow,distance,street){
- if(!voiceEnabled||!driving||!activeTrip||!gpsPoint||Date.now()-lastGpsTime>12000)return;
+function voiceTurn(arrow,street,m,remaining){
+ if(!voiceEnabled||!driving||!activeTrip||!gpsPoint||offRouteConfirmed||!m||Date.now()-lastGpsTime>12000)return;
  if(gpsAccuracy&&gpsAccuracy.getRadius&&gpsAccuracy.getRadius()>75)return;
- const dm=/^(\d+) m$/.exec(distance);
- const dk=/^(\d+(?:,\d+)?) km$/.exec(distance);
- const meters=dm?Number(dm[1]):dk?Number(dk[1].replace(',','.'))*1000:null;
- if(meters===null)return;
- const stage=meters<=65?'teraz':meters<=260?'blisko':meters<=750?'wczesnie':null;
- if(!stage)return;
- const maneuver=arrow+'|'+street;
- const key=maneuver+'|'+stage;
- if(key===lastSpokenTurn||Date.now()-lastSpokenAt<12000)return;
+ if(!Number.isFinite(remaining)||remaining<0||arrow==='↑')return;
+ const meters=remaining;
+ const speed=lastGpsCoords?.speed;
+ // Ostatnia zapowiedź ok. 3 sekundy przed manewrem, w granicach 30–80 m.
+ const finalDistance=Math.min(80,Math.max(30,Number.isFinite(speed)?speed*3:45));
+ const rank=meters<=finalDistance?3:meters<=100?2:meters<=500?1:0;
+ if(!rank||rank<=(voiceStages.get(m)||0))return;
+ const stage=['','wczesnie','blisko','teraz'][rank];
  let direction='kontynuuj jazdę prosto';
  if(arrow==='↺')direction='na rondzie '+(street.match(/(\d+)\. zjazd/)?.[1] ? 'wybierz '+street.match(/(\d+)\. zjazd/)[1]+'. zjazd' : 'kieruj się oznakowaniem');
  else if(arrow==='↶')direction='zawróć, jeśli jest to dozwolone';
@@ -1502,19 +1508,18 @@ function voiceTurn(arrow,distance,street){
  // 0.44: komunikat odpowiada odległości GPS zamiast stałych 200/700 metrów.
  const rounded=meters<300?Math.max(50,Math.round(meters/50)*50):Math.round(meters/100)*100;
  const lead=stage==='teraz'?'Teraz ':'Za około '+rounded+' metrów ';
- lastSpokenTurn=key;lastSpokenAt=Date.now();
- sayNav(lead+direction+suffix+'.');
+ if(sayNav(lead+direction+suffix+'.',{kind:'maneuver',stage,remainingM:Math.round(meters),maneuverProgressM:Math.round(m.progress),speedMps:Number.isFinite(speed)?speed:null,arrow}))voiceStages.set(m,rank);
 }
 $('voicebtn').onclick=()=>{
  if(!canSpeak){status('Ta przeglądarka nie obsługuje syntezatora mowy.');return;}
  voiceEnabled=!voiceEnabled;$('voicebtn').textContent=voiceEnabled?'🔊 Głos':'🔇 Głos';
- lastSpokenTurn='';lastSpokenAt=0;
+ resetVoiceTurns();
  if(voiceEnabled)sayNav('Komunikaty głosowe NaviPetrus włączone.');
  else{speechSynthesis.cancel();status('Głos wyłączony.');}
 };
 
 // Wskazówki oparte na punktach manewrów dostawcy trasowania, nie na zgadywaniu skrętów.
-function showTurn(arrow,distance,street){voiceTurn(arrow,distance,street);$('turnarrow').textContent=arrow;$('turndistance').textContent=distance;$('turnstreet').textContent=street;}
+function showTurn(arrow,distance,street){$('turnarrow').textContent=arrow;$('turndistance').textContent=distance;$('turnstreet').textContent=street;}
 function showAfter(m){
  const box=$('afterturn');
  box.classList.toggle('available',!!m);
@@ -1607,6 +1612,7 @@ function updateManeuver(){
  updateTurnZoom(next,remaining);
  const distance=remaining<1000?Math.max(10,Math.round(remaining/10)*10)+' m':(remaining/1000).toFixed(1).replace('.',',')+' km';
  showTurn(turnSymbol(next),distance,maneuverLabel(next));
+ voiceTurn(turnSymbol(next),maneuverLabel(next),next,next.progress-progress);
  // Podgląd następnego manewru po aktualnym, bez zgadywania odległości między skrętami.
  if(upcoming.length>1)showAfter(upcoming[1]);
 }
@@ -2148,12 +2154,12 @@ async function labInit(){
  try{labTotal=(await labReadAll()).length;labWarn5500=labTotal>=5500;labWarn5800=labTotal>=5800;labState()}catch(e){labState('Pamięć niedostępna: '+e.message)}
 }
 document.getElementById('labstart').onclick=async()=>{
- try{await labOpen();labSession=new Date().toISOString().replace(/[:.]/g,'-');labEnabled=true;labRecord('start',{version:'0.84',online:navigator.onLine,userAgent:navigator.userAgent});await labFlush();labState()}
+ try{await labOpen();labSession=new Date().toISOString().replace(/[:.]/g,'-');labEnabled=true;labRecord('start',{version:'0.85',online:navigator.onLine,userAgent:navigator.userAgent});await labFlush();labState()}
  catch(e){labState('Nie można uruchomić: '+e.message)}
 };
 document.getElementById('labstop').onclick=async()=>{labRecord('stop');labEnabled=false;await labFlush();labState()};
 document.getElementById('labexport').onclick=async()=>{
- try{const entries=await labReadAll();const payload={app:'NaviPetrus',version:'0.84',exportedAt:new Date().toISOString(),privacy:'Zawiera historię GPS — dane wrażliwe',events:entries};
+ try{const entries=await labReadAll();const payload={app:'NaviPetrus',version:'0.85',exportedAt:new Date().toISOString(),privacy:'Zawiera historię GPS — dane wrażliwe',events:entries};
  const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='NaviPetrus_LAB_'+new Date().toISOString().slice(0,10)+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);labState('Wyeksportowano '+entries.length)}catch(e){labState('Eksport nieudany: '+e.message)}
 };
