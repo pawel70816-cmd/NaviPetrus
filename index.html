@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#102236"><title>NaviPetrus 0.85</title>
+<meta name="theme-color" content="#102236"><title>NaviPetrus 0.85.1</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#102236;color:#fff}
@@ -364,7 +364,7 @@ body.driving.bearing-mode #map{transform:none!important;inset:0!important;width:
 <div id="cameraFeedback" aria-live="polite"><div class="question" id="cameraFeedbackQuestion">📷 Czy fotoradar jest?</div><div class="actions"><button type="button" id="cameraYes">✓ TAK</button><button type="button" id="cameraNo">✕ NIE</button></div></div>
 <button id="camerabtn" type="button" title="Pokaż fotoradary w okolicy GPS">📷 Radary</button>
 <div class="panel">
-<h1>🚗 NaviPetrus <small>PROTOTYP 0.85 • TEST</small></h1>
+<h1>🚗 NaviPetrus <small>PROTOTYP 0.85.1 • TEST</small></h1>
 <div class="fields">
 <input id="start" placeholder="Start: adres lub współrzędne" value="Moja pozycja GPS">
 <button class="secondary" id="gps" title="Ustaw start z GPS">📍 GPS</button>
@@ -653,16 +653,22 @@ function updateCameraWarning(){
  if(!best){box.classList.remove('visible');hideCameraFeedback();return;}
  const {camera,ahead}=best;
  updateCameraFeedback(camera,ahead);
- const stage=ahead<=500?'500':ahead<=1000?'1000':'2000';
+ const stage=ahead<=100?'100':ahead<=200?'200':ahead<=500?'500':ahead<=1000?'1000':'2000';
  const id=String(camera.id);
  const key=id+'|'+stage;
  const [label]=cameraLabels[camera.type]||['Punkt kontroli'];
  box.textContent='⚠️ '+label+' za około '+Math.max(50,Math.round(ahead/50)*50)+' m • sprawdź znaki';
  box.classList.add('visible');
  positionCameraWarning();
- if(!cameraWarned.has(key)&&Date.now()-cameraWarningLastAt>12000){
-  cameraWarned.add(key);cameraWarningLastId=id;cameraWarningLastStage=stage;cameraWarningLastAt=Date.now();
-  if(voiceEnabled)sayNav('Uwaga. '+label+'. Za około '+Math.max(50,Math.round(ahead/50)*50)+' metrów.');
+ if(!cameraWarned.has(key)&&voiceEnabled){
+  const shortLabel=({speed:'Fotoradar',section_start:'Początek pomiaru odcinkowego',section_end:'Koniec pomiaru odcinkowego'})[camera.type]||label;
+  const trip=activeTrip;
+  const target=here.progress+ahead;
+  const valid=()=>driving&&activeTrip===trip&&gpsPoint&&Date.now()-lastGpsTime<=8000&&nearestOnRoute(gpsPoint,trip).error<=35&&target-nearestOnRoute(gpsPoint,trip).progress>=0;
+  const message=shortLabel+'. Za '+Math.max(10,Math.round(ahead/10)*10)+' metrów.';
+  if(sayNav(message,{kind:'camera',stage,cameraId:id,remainingM:Math.round(ahead),cameraType:camera.type},valid,()=>{
+   for(const threshold of [2000,1000,500,200,100])if(threshold>=Number(stage))cameraWarned.add(id+'|'+threshold);
+  })) {cameraWarningLastId=id;cameraWarningLastStage=stage;cameraWarningLastAt=Date.now();}
  }
 }
 const gpsIcon=L.divIcon({className:'',html:'<div class="gps-dot"></div>',iconSize:[22,22],iconAnchor:[11,11]});
@@ -796,7 +802,7 @@ function updateBearing(coords){
  // 0.62: bez obracania mapy do czasu wdrożenia obrotu warstwowego.
 }
 function setDriving(on){
- if(!on){resetTurnZoom();if(driving&&canSpeak)speechSynthesis.cancel();resetVoiceTurns();}
+ if(!on){resetTurnZoom();if(driving&&canSpeak)stopVoice();resetVoiceTurns();}
  if(on&&!driving){driveBaseZoom=DRIVING_ZOOM;autoTurnZoom=false;autoTurnKey=null;}
  driving=on;
  routeOverview=false;
@@ -902,7 +908,7 @@ function updateTrip(){
  $('remaintime').textContent=durationLabel(duration);
  $('arrival').textContent=new Date(Date.now()+duration*1000).toLocaleTimeString('pl-PL',{hour:'2-digit',minute:'2-digit'});
 }
-function clearTrip(){resetTurnZoom();clearTrafficLights();$('cameraWarning').classList.remove('visible');hideCameraFeedback();cameraFeedbackAsked.clear();cameraWarned.clear();resetOffRoute();routeOptions=[];$('alternatives').classList.remove('active');$('alternatives').replaceChildren();selectedFuelStop=null;navTrack=null;showAfter(null);showTurn("↑","—","Oczekiwanie na trasę");fuelRequest++;fuelAutoTrip=null;fuelAutoProgress=-Infinity;fuelAutoAttempt=0;fuelMarkers.forEach(m=>map.removeLayer(m));fuelMarkers=[];$('fuelbox').classList.remove('active');activeTrip=null;$('tripbar').classList.remove('active')}
+function clearTrip(){stopVoice();resetTurnZoom();clearTrafficLights();$('cameraWarning').classList.remove('visible');hideCameraFeedback();cameraFeedbackAsked.clear();cameraWarned.clear();resetOffRoute();routeOptions=[];$('alternatives').classList.remove('active');$('alternatives').replaceChildren();selectedFuelStop=null;navTrack=null;showAfter(null);showTurn("↑","—","Oczekiwanie na trasę");fuelRequest++;fuelAutoTrip=null;fuelAutoProgress=-Infinity;fuelAutoAttempt=0;fuelMarkers.forEach(m=>map.removeLayer(m));fuelMarkers=[];$('fuelbox').classList.remove('active');activeTrip=null;$('tripbar').classList.remove('active')}
 // 0.5: punkty amenity=fuel z OSM, bez punktów wyłącznie ładowania EV.
 // To przybliżenie bliskości trasy, NIE potwierdzenie dostępnego zjazdu.
 function distanceToPolyline(pos,trip){
@@ -1469,21 +1475,48 @@ async function calculateRoute(mode){void activateCamerasAutomatically();const re
 let voiceEnabled=false, voiceStages=new WeakMap();
 function resetVoiceTurns(){voiceStages=new WeakMap();}
 const canSpeak=('speechSynthesis' in window)&&('SpeechSynthesisUtterance' in window);
-function sayNav(message,details={}){
- if(!voiceEnabled||!canSpeak){labRecord('voice_skip',{...details,message,reason:!voiceEnabled?'disabled':'unsupported'});return false;}
- try{
-  speechSynthesis.cancel();
-  const u=new SpeechSynthesisUtterance(message);u.lang='pl-PL';u.rate=0.92;u.pitch=1;
-  const pl=speechSynthesis.getVoices().find(v=>v.lang.toLowerCase().startsWith('pl'));
-  if(pl)u.voice=pl;
-  const info={...details,message};
-  u.onstart=()=>labRecord('voice_start',info);
-  u.onend=()=>labRecord('voice_end',info);
-  u.onerror=e=>labRecord('voice_error',{...info,error:e.error||'unknown'});
-  labRecord('voice_request',info);
-  speechSynthesis.speak(u);
-  return true;
- }catch(e){labRecord('voice_error',{...details,message,error:String(e)});return false;}
+// 0.85.1: jedna aktywna wypowiedź, kolejka z priorytetami i kontrolą aktualności.
+let voiceQueue=[],voiceActive=null,voiceSerial=0;
+function stopVoice(){
+ for(const q of voiceQueue)labRecord('voice_skip',{...q.info,reason:'reset'});
+ voiceQueue=[];
+ const old=voiceActive;voiceActive=null;
+ if(old){clearTimeout(old.timer);labRecord('voice_skip',{...old.info,reason:'reset_active'});}
+ if(canSpeak)speechSynthesis.cancel();
+}
+function pumpVoice(){
+ if(voiceActive||!voiceEnabled||!canSpeak)return;
+ voiceQueue.sort((a,b)=>b.priority-a.priority||a.id-b.id);
+ while(voiceQueue.length){
+  const q=voiceQueue.shift();
+  if(Date.now()>q.expires||!q.valid()){labRecord('voice_skip',{...q.info,reason:'stale'});continue;}
+  voiceActive=q;
+  const finish=(type,extra={})=>{
+   if(voiceActive!==q)return;
+   clearTimeout(q.timer);voiceActive=null;labRecord(type,{...q.info,...extra});setTimeout(pumpVoice,0);
+  };
+  try{
+   const u=new SpeechSynthesisUtterance(q.info.message);q.u=u;u.lang='pl-PL';u.rate=1;u.pitch=1;
+   const pl=speechSynthesis.getVoices().find(v=>v.lang.toLowerCase().startsWith('pl'));if(pl)u.voice=pl;
+   u.onstart=()=>{if(voiceActive===q){q.started=true;q.onStart();labRecord('voice_start',q.info);}};
+   u.onend=()=>finish('voice_end');u.onerror=e=>finish('voice_error',{error:e.error||'unknown'});
+   q.timer=setTimeout(()=>{if(voiceActive===q){finish('voice_error',{error:'watchdog'});speechSynthesis.cancel();}},12000);
+   speechSynthesis.speak(u);
+  }catch(e){finish('voice_error',{error:String(e)});}
+  return;
+ }
+}
+function sayNav(message,details={},valid=()=>true,onStart=()=>{}){
+ if(!voiceEnabled||!canSpeak)return false;
+ const kind=details.kind||'system',stage=details.stage;
+ const key=kind==='maneuver'?'m:'+details.maneuverProgressM:kind==='camera'?'c:'+details.cameraId:kind;
+ const priority=kind==='maneuver'?(stage==='teraz'?100:stage==='blisko'?80:40):kind==='camera'?(stage==='100'?75:stage==='200'?65:30):10;
+ if(voiceActive?.key===key&&voiceActive.info.stage===stage)return true;
+ if(voiceQueue.some(q=>q.key===key&&q.info.stage===stage))return true;
+ voiceQueue=voiceQueue.filter(q=>{if(q.key!==key)return true;labRecord('voice_skip',{...q.info,reason:'superseded'});return false;});
+ const id=++voiceSerial,info={...details,message,voiceId:id,priority};
+ voiceQueue.push({id,key,priority,info,valid,onStart,expires:Date.now()+(priority>=65?4500:10000)});
+ labRecord('voice_request',info);pumpVoice();return true;
 }
 function voiceTurn(arrow,street,m,remaining){
  if(!voiceEnabled||!driving||!activeTrip||!gpsPoint||offRouteConfirmed||!m||Date.now()-lastGpsTime>12000)return;
@@ -1492,7 +1525,7 @@ function voiceTurn(arrow,street,m,remaining){
  const meters=remaining;
  const speed=lastGpsCoords?.speed;
  // Ostatnia zapowiedź ok. 3 sekundy przed manewrem, w granicach 30–80 m.
- const finalDistance=Math.min(80,Math.max(30,Number.isFinite(speed)?speed*3:45));
+ const finalDistance=Math.min(90,Math.max(40,Number.isFinite(speed)?speed*5:45));
  const rank=meters<=finalDistance?3:meters<=100?2:meters<=500?1:0;
  if(!rank||rank<=(voiceStages.get(m)||0))return;
  const stage=['','wczesnie','blisko','teraz'][rank];
@@ -1504,18 +1537,18 @@ function voiceTurn(arrow,street,m,remaining){
  else if(arrow.includes('↰')||arrow.includes('↖'))direction='skręć w lewo';
  else if(arrow.includes('↱')||arrow.includes('↗'))direction='skręć w prawo';
  let suffix='';
- if(street.startsWith('w ')&&street.length>3&&street.length<90&&direction!=='kontynuuj jazdę prosto')suffix=' '+street;
  // 0.44: komunikat odpowiada odległości GPS zamiast stałych 200/700 metrów.
  const rounded=meters<300?Math.max(50,Math.round(meters/50)*50):Math.round(meters/100)*100;
  const lead=stage==='teraz'?'Teraz ':'Za około '+rounded+' metrów ';
- if(sayNav(lead+direction+suffix+'.',{kind:'maneuver',stage,remainingM:Math.round(meters),maneuverProgressM:Math.round(m.progress),speedMps:Number.isFinite(speed)?speed:null,arrow}))voiceStages.set(m,rank);
+ const trip=activeTrip;
+ sayNav(lead+direction+suffix+'.',{kind:'maneuver',stage,remainingM:Math.round(meters),maneuverProgressM:Math.round(m.progress),speedMps:Number.isFinite(speed)?speed:null,arrow},()=>driving&&activeTrip===trip&&gpsPoint&&!offRouteConfirmed&&Date.now()-lastGpsTime<=8000&&nearestOnRoute(gpsPoint,trip).error<=75&&m.progress-nearestOnRoute(gpsPoint,trip).progress>=0,()=>voiceStages.set(m,rank));
 }
 $('voicebtn').onclick=()=>{
  if(!canSpeak){status('Ta przeglądarka nie obsługuje syntezatora mowy.');return;}
  voiceEnabled=!voiceEnabled;$('voicebtn').textContent=voiceEnabled?'🔊 Głos':'🔇 Głos';
  resetVoiceTurns();
  if(voiceEnabled)sayNav('Komunikaty głosowe NaviPetrus włączone.');
- else{speechSynthesis.cancel();status('Głos wyłączony.');}
+ else{stopVoice();status('Głos wyłączony.');}
 };
 
 // Wskazówki oparte na punktach manewrów dostawcy trasowania, nie na zgadywaniu skrętów.
@@ -2081,7 +2114,7 @@ function labCapacityWarning(){
  if(threshold===5500)labWarn5500=true;else{labWarn5500=true;labWarn5800=true;}
  const message=threshold===5500?'Czarna skrzynka: pięć tysięcy pięćset zdarzeń. Zapisz dziennik na najbliższym bezpiecznym postoju.':'Uwaga. Czarna skrzynka prawie pełna. Zapisz dziennik na najbliższym bezpiecznym postoju.';
  labState('⚠️ Prawie pełna — eksportuj na postoju');
- if(canSpeak&&voiceEnabled&&!document.hidden){try{const u=new SpeechSynthesisUtterance(message);u.lang='pl-PL';u.rate=0.92;const pl=speechSynthesis.getVoices().find(v=>v.lang.toLowerCase().startsWith('pl'));if(pl)u.voice=pl;speechSynthesis.speak(u)}catch(e){}}
+ if(canSpeak&&voiceEnabled&&!document.hidden)sayNav(message,{kind:'lab_capacity'});
 }
 
 function labOpen(){
@@ -2154,12 +2187,12 @@ async function labInit(){
  try{labTotal=(await labReadAll()).length;labWarn5500=labTotal>=5500;labWarn5800=labTotal>=5800;labState()}catch(e){labState('Pamięć niedostępna: '+e.message)}
 }
 document.getElementById('labstart').onclick=async()=>{
- try{await labOpen();labSession=new Date().toISOString().replace(/[:.]/g,'-');labEnabled=true;labRecord('start',{version:'0.85',online:navigator.onLine,userAgent:navigator.userAgent});await labFlush();labState()}
+ try{await labOpen();labSession=new Date().toISOString().replace(/[:.]/g,'-');labEnabled=true;labRecord('start',{version:'0.85.1',online:navigator.onLine,userAgent:navigator.userAgent});await labFlush();labState()}
  catch(e){labState('Nie można uruchomić: '+e.message)}
 };
 document.getElementById('labstop').onclick=async()=>{labRecord('stop');labEnabled=false;await labFlush();labState()};
 document.getElementById('labexport').onclick=async()=>{
- try{const entries=await labReadAll();const payload={app:'NaviPetrus',version:'0.85',exportedAt:new Date().toISOString(),privacy:'Zawiera historię GPS — dane wrażliwe',events:entries};
+ try{const entries=await labReadAll();const payload={app:'NaviPetrus',version:'0.85.1',exportedAt:new Date().toISOString(),privacy:'Zawiera historię GPS — dane wrażliwe',events:entries};
  const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='NaviPetrus_LAB_'+new Date().toISOString().slice(0,10)+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);labState('Wyeksportowano '+entries.length)}catch(e){labState('Eksport nieudany: '+e.message)}
 };
